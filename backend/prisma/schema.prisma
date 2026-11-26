@@ -1,0 +1,42 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String    @id @default(uuid())
+  username     String    @unique
+  displayName  String
+  passwordHash String
+  avatarColor  String    @default("#00E5FF")
+  status       String    @default("online")
+  createdAt    DateTime  @default(now())
+  messages     Message[]
+}
+
+model ChatRoom {
+  id          String    @id @default(uuid())
+  name        String
+  isGroup     Boolean   @default(false)
+  pinnedMsgId String?
+  createdAt   DateTime  @default(now())
+  messages    Message[]
+}
+
+model Message {
+  id              String   @id @default(uuid())
+  chatId          String
+  senderId        String
+  content         String
+  replyToId       String?
+  selfDestructSec Int?
+  fileMetaJson    String?
+  createdAt       DateTime @default(now())
+
+  chat   ChatRoom @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  sender User     @relation(fields: [senderId], references: [id], onDelete: Cascade)
+}
