@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import {
   register,
+  verifyRegistrationOtp,
+  resendRegistrationOtp,
   login,
   lookupUser,
   forgotPassword,
@@ -21,6 +23,8 @@ import { authenticateJwt } from '../middleware/auth.js';
 const router = Router();
 
 router.post('/register', register);
+router.post('/verify-registration-otp', verifyRegistrationOtp);
+router.post('/resend-registration-otp', resendRegistrationOtp);
 router.post('/login', login);
 router.post('/lookup', lookupUser);
 router.get('/lookup/:identifier', lookupUser);
