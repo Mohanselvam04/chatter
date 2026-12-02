@@ -69,6 +69,16 @@ export function registerSocketHandlers(io) {
       }
     });
 
+    // Chatter user room registration for direct notifications
+    socket.on('register_user', (username) => {
+      if (username) {
+        const clean = String(username).trim().toLowerCase();
+        socket.username = clean;
+        socket.join(clean);
+        console.log(`[Chatter Socket] User joined personal notification channel: @${clean}`);
+      }
+    });
+
     // Chatter room messaging socket events
     socket.on('join_room', (chatId) => {
       socket.join(chatId);
@@ -79,9 +89,39 @@ export function registerSocketHandlers(io) {
     });
 
     socket.on('send_message', async (payload) => {
+      // 1. Immediate zero-latency delivery to room members (preserve clientMsgId to avoid duplicates)
+      const outboundPayload = {
+        ...payload,
+        createdAt: payload.createdAt || new Date().toISOString()
+      };
+      io.to(payload.chatId).emit('receive_message', outboundPayload);
+
+      // 2. Deliver instant WhatsApp-style notification to recipient
+      if (payload.chatId) {
+        ChatRoom.findById(payload.chatId).lean().then((room) => {
+          if (room && room.members) {
+            room.members.forEach((member) => {
+              const cleanMember = String(member || '').trim().toLowerCase();
+              const cleanSender = String(payload.senderUsername || payload.senderName || '').trim().toLowerCase();
+              if (cleanMember && cleanMember !== cleanSender) {
+                io.to(cleanMember).emit('incoming_notification', {
+                  chatId: payload.chatId,
+                  senderName: payload.senderName || 'Chatter User',
+                  senderUsername: payload.senderUsername || payload.senderName,
+                  content: payload.content || payload.text || (payload.mediaType === 'image' ? '📷 Photo' : payload.mediaType === 'video' ? '🎥 Video' : '📎 Attachment'),
+                  mediaType: payload.mediaType || 'text',
+                  mediaUrl: payload.mediaUrl || '',
+                  timestamp: new Date()
+                });
+              }
+            });
+          }
+        }).catch(() => null);
+      }
+
       try {
         if (payload.chatId && payload.senderId) {
-          // 1. Save to MongoDB collection
+          // 3. Save to MongoDB collection
           const newDoc = await Message.create({
             chatId: payload.chatId,
             senderId: payload.senderId,
@@ -96,6 +136,7 @@ export function registerSocketHandlers(io) {
             } : {}),
             replyTo: payload.replyTo || null,
             selfDestructSec: payload.selfDestruct || 0,
+            status: 'delivered',
             reactions: payload.reactions || {}
           }).catch((err) => {
             console.warn('[Chatter Socket] Message save warning:', err.message);
@@ -106,30 +147,27 @@ export function registerSocketHandlers(io) {
             payload.dbId = newDoc._id.toString();
           }
 
-          // 2. Update ChatRoom snippet
+          // 4. Update ChatRoom snippet
           await ChatRoom.findByIdAndUpdate(payload.chatId, {
             lastMessage: {
-              content: payload.text || (payload.mediaType === 'image' ? '📷 Photo' : payload.mediaType === 'video' ? '🎥 Video' : '📎 Attachment'),
+              content: payload.text || payload.content || (payload.mediaType === 'image' ? '📷 Photo' : payload.mediaType === 'video' ? '🎥 Video' : '📎 Attachment'),
               senderName: payload.senderName || 'User',
               mediaType: payload.mediaType || 'text',
               timestamp: new Date()
             }
           }).catch(() => null);
 
-          // 3. Asynchronously sync chat data to Cloudflare R2
+          // 5. Asynchronously sync chat data to Cloudflare R2
           setTimeout(async () => {
             try {
               const recent = await Message.find({ chatId: payload.chatId }).sort({ createdAt: 1 }).limit(50);
               await saveChatToCloudflare(payload.chatId, recent);
             } catch (_cfErr) {}
-          }, 500);
+          }, 300);
         }
       } catch (err) {
         console.warn('[Chatter Socket] Error processing message:', err.message);
       }
-
-      // Broadcast to room
-      io.to(payload.chatId).emit('receive_message', payload);
     });
 
     socket.on('typing', ({ chatId, user, isTyping }) => {
@@ -150,6 +188,77 @@ export function registerSocketHandlers(io) {
 
     socket.on('webrtc_signal', ({ targetRoom, signalData }) => {
       socket.to(targetRoom).emit('webrtc_signal', signalData);
+    });
+
+    // Google Meet / Telegram-style 1-on-1 & Room Network Calling Signaling
+    socket.on('call_user', (data) => {
+      const { targetUsername, chatId } = data || {};
+      const cleanTarget = targetUsername ? String(targetUsername).trim().toLowerCase() : '';
+      if (cleanTarget) {
+        io.to(cleanTarget).emit('incoming_call', data);
+      } else if (chatId) {
+        socket.to(chatId).emit('incoming_call', data);
+      }
+    });
+
+    socket.on('call_accepted', (data) => {
+      const { targetUsername, chatId } = data || {};
+      const cleanTarget = targetUsername ? String(targetUsername).trim().toLowerCase() : '';
+      if (cleanTarget) {
+        io.to(cleanTarget).emit('call_accepted', data);
+      } else if (chatId) {
+        socket.to(chatId).emit('call_accepted', data);
+      }
+    });
+
+    socket.on('call_rejected', (data) => {
+      const { targetUsername, chatId } = data || {};
+      const cleanTarget = targetUsername ? String(targetUsername).trim().toLowerCase() : '';
+      if (cleanTarget) {
+        io.to(cleanTarget).emit('call_rejected', data);
+      } else if (chatId) {
+        socket.to(chatId).emit('call_rejected', data);
+      }
+    });
+
+    socket.on('end_call', (data) => {
+      const { targetUsername, chatId } = data || {};
+      const cleanTarget = targetUsername ? String(targetUsername).trim().toLowerCase() : '';
+      if (cleanTarget) {
+        io.to(cleanTarget).emit('call_ended', data);
+      } else if (chatId) {
+        socket.to(chatId).emit('call_ended', data);
+      }
+    });
+
+    socket.on('webrtc_offer', (data) => {
+      const { targetUsername, chatId } = data || {};
+      const cleanTarget = targetUsername ? String(targetUsername).trim().toLowerCase() : '';
+      if (cleanTarget) {
+        io.to(cleanTarget).emit('webrtc_offer', data);
+      } else if (chatId) {
+        socket.to(chatId).emit('webrtc_offer', data);
+      }
+    });
+
+    socket.on('webrtc_answer', (data) => {
+      const { targetUsername, chatId } = data || {};
+      const cleanTarget = targetUsername ? String(targetUsername).trim().toLowerCase() : '';
+      if (cleanTarget) {
+        io.to(cleanTarget).emit('webrtc_answer', data);
+      } else if (chatId) {
+        socket.to(chatId).emit('webrtc_answer', data);
+      }
+    });
+
+    socket.on('webrtc_ice_candidate', (data) => {
+      const { targetUsername, chatId } = data || {};
+      const cleanTarget = targetUsername ? String(targetUsername).trim().toLowerCase() : '';
+      if (cleanTarget) {
+        io.to(cleanTarget).emit('webrtc_ice_candidate', data);
+      } else if (chatId) {
+        socket.to(chatId).emit('webrtc_ice_candidate', data);
+      }
     });
 
     socket.on('p2p_file_chunk', ({ chatId, chunkMeta }) => {
