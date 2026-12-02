@@ -42,9 +42,23 @@ export function AuthProvider({ children }) {
     if (data.token) {
       localStorage.setItem('chatter_token', data.token);
       setToken(data.token);
+      setUser(data.user);
     }
-    setUser(data.user);
-    return data.user;
+    return data;
+  };
+
+  const verifyRegistrationOtp = async (otpData) => {
+    const data = await authApi.verifyRegistrationOtp(otpData);
+    if (data.token) {
+      localStorage.setItem('chatter_token', data.token);
+      setToken(data.token);
+      setUser(data.user);
+    }
+    return data;
+  };
+
+  const resendRegistrationOtp = async (data) => {
+    return await authApi.resendRegistrationOtp(data);
   };
 
   const logout = () => {
@@ -54,7 +68,18 @@ export function AuthProvider({ children }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, token, loading, login, register, logout }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        token,
+        loading,
+        login,
+        register,
+        verifyRegistrationOtp,
+        resendRegistrationOtp,
+        logout
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );
