@@ -64,13 +64,14 @@ router.post('/chats/:chatId/sync', async (req, res) => {
   }
 });
 
-// 4. Stream Media from Cloudflare R2
+// 4. Stream Media from Cloudflare R2 with HTTP 206 Partial Content support for videos
 router.get('/media/*', async (req, res) => {
   try {
     const key = req.params[0];
     if (!key) return res.status(400).send('Media key required');
 
-    const s3Object = await getMediaFromCloudflare(key);
+    const range = req.headers.range;
+    const s3Object = await getMediaFromCloudflare(key, range);
     if (!s3Object || !s3Object.Body) {
       return res.status(404).send('Media not found in Cloudflare R2');
     }
@@ -80,6 +81,12 @@ router.get('/media/*', async (req, res) => {
     }
     if (s3Object.ContentLength) {
       res.setHeader('Content-Length', s3Object.ContentLength);
+    }
+    res.setHeader('Accept-Ranges', 'bytes');
+
+    if (s3Object.ContentRange) {
+      res.setHeader('Content-Range', s3Object.ContentRange);
+      res.status(206);
     }
 
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
