@@ -3,71 +3,112 @@ import { Message } from '../models/Message.js';
 import { User } from '../models/User.js';
 import { saveChatToCloudflare } from '../services/cloudflareService.js';
 
-// Seed initial rooms in MongoDB if database is empty
-async function ensureDefaultRooms() {
+// 1. Get Chat Rooms for User (Real dynamic conversations only)
+export async function getRooms(req, res) {
   try {
-    const count = await ChatRoom.countDocuments();
-    if (count === 0) {
-      await ChatRoom.create([
-        {
-          name: 'General Chatter',
-          isGroup: true,
-          members: ['system'],
-          description: 'Official Telegram channel for updates, photos, and video sharing.',
-          lastMessage: {
-            content: 'Welcome to Chatter! Real-time messaging with MongoDB and Cloudflare R2.',
-            senderName: 'Chatter Bot',
-            mediaType: 'text',
-            timestamp: new Date()
-          }
-        },
-        {
-          name: 'Media & 4K Stream',
-          isGroup: true,
-          members: ['system'],
-          description: 'Exchange compressed photos, videos, and files stored on Cloudflare R2.',
-          lastMessage: {
-            content: 'Photos & Videos uploaded here are compressed and stored in Cloudflare R2 student-lib/chatter.',
-            senderName: 'Chatter Bot',
-            mediaType: 'text',
-            timestamp: new Date()
-          }
-        },
-        {
-          name: 'Saved Messages',
-          isGroup: false,
-          members: ['system'],
-          description: 'Your personal cloud storage for photos, videos, and notes.',
-          lastMessage: {
-            content: 'Forward media here or save notes for instant access.',
-            senderName: 'Saved Messages',
-            mediaType: 'text',
-            timestamp: new Date()
-          }
-        }
-      ]);
-      console.log('[Chatter DB] ✅ Seeded initial rooms in MongoDB');
-    }
-  } catch (err) {
-    console.warn('[Chatter DB] ensureDefaultRooms notice:', err.message);
-  }
-}
+    const username = (req.query.username || req.user?.username || '').trim().toLowerCase();
+    const filter = username
+      ? { members: username }
+      : {};
 
-// 1. Get all Chat Rooms
-export async function getRooms(_req, res) {
-  try {
-    await ensureDefaultRooms();
-    const rooms = await ChatRoom.find().sort({ updatedAt: -1 });
+    const rooms = await ChatRoom.find(filter).sort({ updatedAt: -1 });
     res.json(rooms);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 }
 
-// 2. Create a new Room or Direct Chat
+// 2. Search Real Registered Users in MongoDB Chatter User_details collection
+export async function searchUsers(req, res) {
+  try {
+    const q = (req.query.q || '').trim();
+    const currentUsername = (req.query.currentUsername || req.user?.username || '').trim().toLowerCase();
+
+    const queryFilter = {
+      isEmailVerified: { $ne: false } // Only verified active users
+    };
+
+    if (currentUsername) {
+      queryFilter.username = { $ne: currentUsername };
+    }
+
+    if (q) {
+      queryFilter.$or = [
+        { username: { $regex: q, $options: 'i' } },
+        { displayName: { $regex: q, $options: 'i' } },
+        { name: { $regex: q, $options: 'i' } },
+        { email: { $regex: q, $options: 'i' } }
+      ];
+    }
+
+    const users = await User.find(
+      queryFilter,
+      'username email displayName name avatar avatarColor bio status lastSeen'
+    ).limit(30);
+
+    res.json(users);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+// 3. Get or Create 1-on-1 Direct Chat between Two Real Users
+export async function getOrCreateDirectChat(req, res) {
+  try {
+    const { targetUsername, currentUsername: bodyUser } = req.body;
+    const currentUsername = (req.user?.username || bodyUser || '').trim().toLowerCase();
+    const cleanTarget = (targetUsername || '').trim().toLowerCase();
+
+    if (!cleanTarget || !currentUsername) {
+      return res.status(400).json({ error: 'Both currentUsername and targetUsername are required' });
+    }
+
+    if (cleanTarget === currentUsername) {
+      return res.status(400).json({ error: 'Cannot create a direct conversation with yourself' });
+    }
+
+    // 1. Check if direct chat already exists
+    let room = await ChatRoom.findOne({
+      isGroup: false,
+      members: { $all: [currentUsername, cleanTarget], $size: 2 }
+    });
+
+    if (room) {
+      return res.json(room);
+    }
+
+    // 2. Fetch target user from MongoDB User_details
+    const targetUser = await User.findOne({ username: cleanTarget });
+    if (!targetUser) {
+      return res.status(404).json({ error: `User "${cleanTarget}" not found in Chatter database` });
+    }
+
+    // 3. Create fresh direct 1-to-1 room
+    room = await ChatRoom.create({
+      name: targetUser.displayName || targetUser.name || targetUser.username,
+      isGroup: false,
+      members: [currentUsername, cleanTarget],
+      description: `Direct conversation with @${targetUser.username}`,
+      avatarColor: targetUser.avatarColor || '#00E5FF',
+      lastMessage: {
+        content: 'Conversation started',
+        senderName: currentUsername,
+        mediaType: 'text',
+        timestamp: new Date()
+      }
+    });
+
+    console.log(`[Chatter Chat] Created direct chat room: ${currentUsername} <-> ${cleanTarget} (${room._id})`);
+    res.status(201).json(room);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+// 4. Create a new Room or Group
 export async function createRoom(req, res) {
   try {
-    const { name, isGroup, members, description } = req.body;
+    const { name, isGroup, members, description, avatarColor } = req.body;
     if (!name) return res.status(400).json({ error: 'Room name is required' });
 
     const room = await ChatRoom.create({
@@ -75,6 +116,7 @@ export async function createRoom(req, res) {
       isGroup: isGroup ?? false,
       members: members || [],
       description: description || 'Chatter room',
+      avatarColor: avatarColor || '#00E5FF',
       lastMessage: {
         content: 'Room created',
         senderName: req.body.creator || 'Admin',
@@ -89,7 +131,7 @@ export async function createRoom(req, res) {
   }
 }
 
-// 3. Get Messages for a Room
+// 5. Get Messages for a Room
 export async function getMessages(req, res) {
   try {
     const { chatId } = req.params;
@@ -100,7 +142,7 @@ export async function getMessages(req, res) {
   }
 }
 
-// 4. Send Message (Persists to MongoDB & Syncs to Cloudflare R2)
+// 6. Send Message (Persists to MongoDB & Syncs to Cloudflare R2)
 export async function createMessage(req, res) {
   try {
     const { chatId } = req.params;
@@ -125,6 +167,7 @@ export async function createMessage(req, res) {
       fileMeta: fileMeta || {},
       replyTo: replyTo || null,
       selfDestructSec: selfDestructSec || 0,
+      status: 'delivered',
       reactions: {}
     });
 
@@ -152,7 +195,7 @@ export async function createMessage(req, res) {
   }
 }
 
-// 5. React to Message
+// 7. React to Message
 export async function reactToMessage(req, res) {
   try {
     const { messageId } = req.params;
