@@ -84,9 +84,7 @@ export async function uploadMediaToCloudflare(fileBuffer, rawFilename, mimeType)
       })
     );
 
-    const publicUrl = process.env.CLOUDFLARE_R2_PUBLIC_URL
-      ? `${process.env.CLOUDFLARE_R2_PUBLIC_URL}/${key}`
-      : `/api/cloudflare/media/${encodeURIComponent(key)}`;
+    const publicUrl = `/api/cloudflare/media/${encodeURIComponent(key)}`;
 
     return {
       success: true,
@@ -105,24 +103,28 @@ export async function uploadMediaToCloudflare(fileBuffer, rawFilename, mimeType)
 }
 
 // 2. Fetch Media Stream from Cloudflare
-export async function getMediaFromCloudflare(key) {
+export async function getMediaFromCloudflare(key, range) {
   const client = getCloudflareS3Client();
   if (!client) return null;
 
   try {
     // If key does not start with chatter/, prepend it
     const fullKey = key.startsWith(`${FOLDER_PREFIX}/`) ? key : resolveKey(key);
-    const res = await client.send(
-      new GetObjectCommand({
-        Bucket: BUCKET_NAME,
-        Key: fullKey
-      })
-    );
+    const params = {
+      Bucket: BUCKET_NAME,
+      Key: fullKey
+    };
+    if (range) {
+      params.Range = range;
+    }
+    const res = await client.send(new GetObjectCommand(params));
     return res;
   } catch (err) {
     // Try raw key as fallback
     try {
-      return await client.send(new GetObjectCommand({ Bucket: BUCKET_NAME, Key: key }));
+      const fallbackParams = { Bucket: BUCKET_NAME, Key: key };
+      if (range) fallbackParams.Range = range;
+      return await client.send(new GetObjectCommand(fallbackParams));
     } catch (_fallbackErr) {
       return null;
     }
@@ -235,6 +237,68 @@ export async function deletePasswordResetFromCloudflare(username) {
 
   try {
     const key = resolveKey(`auth/resets/${username.toLowerCase()}.json`);
+    await client.send(
+      new DeleteObjectCommand({
+        Bucket: BUCKET_NAME,
+        Key: key
+      })
+    );
+    return true;
+  } catch (err) {
+    return false;
+  }
+}
+
+// 7b. Store Registration Verification OTP in Cloudflare R2
+export async function saveRegistrationOtpToCloudflare(email, record) {
+  const client = getCloudflareS3Client();
+  if (!client) return false;
+
+  try {
+    const safeEmail = email.toLowerCase().replace(/[^a-z0-9_.-]/g, '_');
+    const key = resolveKey(`auth/verifications/${safeEmail}.json`);
+    await client.send(
+      new PutObjectCommand({
+        Bucket: BUCKET_NAME,
+        Key: key,
+        Body: Buffer.from(JSON.stringify(record, null, 2)),
+        ContentType: 'application/json'
+      })
+    );
+    return true;
+  } catch (err) {
+    console.warn(`[Cloudflare R2] Save registration OTP warning: ${err.message}`);
+    return false;
+  }
+}
+
+export async function getRegistrationOtpFromCloudflare(email) {
+  const client = getCloudflareS3Client();
+  if (!client) return null;
+
+  try {
+    const safeEmail = email.toLowerCase().replace(/[^a-z0-9_.-]/g, '_');
+    const key = resolveKey(`auth/verifications/${safeEmail}.json`);
+    const res = await client.send(
+      new GetObjectCommand({
+        Bucket: BUCKET_NAME,
+        Key: key
+      })
+    );
+    const bodyString = await res.Body.transformToString();
+    return JSON.parse(bodyString);
+  } catch (err) {
+    return null;
+  }
+}
+
+export async function deleteRegistrationOtpFromCloudflare(email) {
+  const client = getCloudflareS3Client();
+  if (!client) return false;
+
+  try {
+    const safeEmail = email.toLowerCase().replace(/[^a-z0-9_.-]/g, '_');
+    const key = resolveKey(`auth/verifications/${safeEmail}.json`);
     await client.send(
       new DeleteObjectCommand({
         Bucket: BUCKET_NAME,
