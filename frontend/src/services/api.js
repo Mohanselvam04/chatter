@@ -1,5 +1,14 @@
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:4000/api';
-const SERVER_URL = import.meta.env.VITE_SERVER_URL || 'http://localhost:4000';
+function resolveLocalUrl(rawUrl, fallbackPort = 4000) {
+  if (typeof window === 'undefined') return rawUrl;
+  const host = window.location.hostname;
+  if (host && host !== 'localhost' && host !== '127.0.0.1' && rawUrl.includes('localhost')) {
+    return rawUrl.replace('localhost', host);
+  }
+  return rawUrl || `http://${host || 'localhost'}:${fallbackPort}`;
+}
+
+export const API_BASE = resolveLocalUrl(import.meta.env.VITE_API_URL || 'http://localhost:4000/api');
+const SERVER_URL = resolveLocalUrl(import.meta.env.VITE_SERVER_URL || 'http://localhost:4000');
 
 function getAuthHeaders() {
   const token = localStorage.getItem('chatter_token');
@@ -21,6 +30,28 @@ export const authApi = {
     return json;
   },
 
+  async verifyRegistrationOtp(data) {
+    const res = await fetch(`${API_BASE}/auth/verify-registration-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Verification failed');
+    return json;
+  },
+
+  async resendRegistrationOtp(data) {
+    const res = await fetch(`${API_BASE}/auth/resend-registration-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Failed to resend OTP');
+    return json;
+  },
+
   async login(data) {
     const res = await fetch(`${API_BASE}/auth/login`, {
       method: 'POST',
@@ -28,7 +59,13 @@ export const authApi = {
       body: JSON.stringify(data)
     });
     const json = await res.json();
-    if (!res.ok) throw new Error(json.error || 'Login failed');
+    if (!res.ok) {
+      const err = new Error(json.error || 'Login failed');
+      err.requiresOtp = json.requiresOtp;
+      err.email = json.email;
+      err.username = json.username;
+      throw err;
+    }
     return json;
   },
 
@@ -36,7 +73,7 @@ export const authApi = {
     const res = await fetch(`${API_BASE}/auth/forgot-password`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: identifier })
+      body: JSON.stringify({ username: identifier, email: identifier })
     });
     const json = await res.json();
     if (!res.ok) throw new Error(json.error || 'Failed to dispatch reset code');
@@ -69,10 +106,37 @@ export const authApi = {
 };
 
 export const chatApi = {
-  async getRooms() {
-    const res = await fetch(`${API_BASE}/chats/rooms`);
+  async getRooms(username) {
+    const url = username
+      ? `${API_BASE}/chats/rooms?username=${encodeURIComponent(username)}`
+      : `${API_BASE}/chats/rooms`;
+    const res = await fetch(url, {
+      headers: getAuthHeaders()
+    });
     if (!res.ok) throw new Error('Failed to fetch chat rooms');
     return await res.json();
+  },
+
+  async searchUsers(q, currentUsername) {
+    const params = new URLSearchParams();
+    if (q) params.set('q', q);
+    if (currentUsername) params.set('currentUsername', currentUsername);
+    const res = await fetch(`${API_BASE}/chats/search-users?${params.toString()}`, {
+      headers: getAuthHeaders()
+    });
+    if (!res.ok) throw new Error('Failed to search users');
+    return await res.json();
+  },
+
+  async getOrCreateDirectChat(currentUsername, targetUsername) {
+    const res = await fetch(`${API_BASE}/chats/direct`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ currentUsername, targetUsername })
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Failed to start direct conversation');
+    return json;
   },
 
   async createRoom(roomData) {
@@ -128,22 +192,5 @@ export const mediaApi = {
       ...json,
       url: fullUrl
     };
-  }
-};
-
-export const cloudflareApi = {
-  async getStatus() {
-    const res = await fetch(`${API_BASE}/cloudflare/status`);
-    return await res.json();
-  },
-
-  async syncChat(chatId) {
-    const res = await fetch(`${API_BASE}/cloudflare/chats/${chatId}/sync`, { method: 'POST' });
-    return await res.json();
-  },
-
-  async getChat(chatId) {
-    const res = await fetch(`${API_BASE}/cloudflare/chats/${chatId}`);
-    return await res.json();
   }
 };
