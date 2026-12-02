@@ -1,22 +1,34 @@
 import React from 'react';
-import { X, Cloud, Download } from 'lucide-react';
+import { X, Image as ImageIcon, Download } from 'lucide-react';
 
 export default function MediaLightbox({ media, onClose }) {
   if (!media) return null;
 
   return (
-    <div className="fixed inset-0 bg-black/95 backdrop-blur-md flex flex-col items-center justify-between p-6 z-50 animate-fade-in">
+    <div className="fixed inset-0 bg-black/95 backdrop-blur-md flex flex-col items-center justify-between p-6 z-50">
       {/* Top Header */}
       <div className="w-full flex justify-between items-center text-xs text-[#94A3B8]">
-        <span className="flex items-center gap-1.5 text-[#00E5FF] font-semibold">
-          <Cloud className="w-4 h-4" /> Cloudflare R2 Media (student-lib/chatter)
+        <span className="flex items-center gap-2 text-cyan-400 font-semibold">
+          <ImageIcon className="w-4 h-4" /> Media Preview
         </span>
-        <button
-          onClick={onClose}
-          className="p-2 rounded-full bg-white/10 text-white hover:bg-white/20 cursor-pointer transition"
-        >
-          <X className="w-5 h-5" />
-        </button>
+        <div className="flex items-center gap-2">
+          <a
+            href={media.url}
+            download
+            target="_blank"
+            rel="noreferrer"
+            className="p-2 rounded-full bg-white/10 text-white hover:bg-cyan-500/30 transition"
+            title="Download Media"
+          >
+            <Download className="w-4 h-4" />
+          </a>
+          <button
+            onClick={onClose}
+            className="p-2 rounded-full bg-white/10 text-white hover:bg-rose-500/40 cursor-pointer transition"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
       </div>
 
       {/* Main Image View */}
@@ -28,9 +40,8 @@ export default function MediaLightbox({ media, onClose }) {
         />
       </div>
 
-      {/* Bottom Footer */}
-      <div className="text-[11px] text-[#64748B]">
-        Stored in Cloudflare R2 Bucket: student-lib • Folder: chatter/media
+      <div className="text-[11px] text-[#94A3B8]">
+        Click outside or close to return to chat
       </div>
     </div>
   );
