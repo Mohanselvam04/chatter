@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Users, Hash, Plus } from 'lucide-react';
+import { X, Plus } from 'lucide-react';
 import { chatApi } from '../../services/api';
 
 export default function CreateRoomModal({ isOpen, onClose, onRoomCreated }) {
@@ -14,7 +14,7 @@ export default function CreateRoomModal({ isOpen, onClose, onRoomCreated }) {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!name.trim()) {
-      setError('Please provide a name for the channel or room.');
+      setError('Please provide a name for the group or channel.');
       return;
     }
 
@@ -27,9 +27,11 @@ export default function CreateRoomModal({ isOpen, onClose, onRoomCreated }) {
         isGroup
       });
       onRoomCreated(room);
+      setName('');
+      setDescription('');
       onClose();
     } catch (err) {
-      setError(err.message || 'Failed to create room in MongoDB.');
+      setError(err.message || 'Failed to create group.');
     } finally {
       setLoading(false);
     }
@@ -37,15 +39,15 @@ export default function CreateRoomModal({ isOpen, onClose, onRoomCreated }) {
 
   return (
     <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-      <div className="bg-[#151921] border border-[#1E2430] rounded-3xl p-6 max-w-md w-full shadow-2xl space-y-5">
+      <div className="bg-[#131826] border border-indigo-500/25 rounded-3xl p-6 max-w-md w-full shadow-2xl space-y-5">
         <div className="flex justify-between items-center">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-[#00E5FF]/20 text-[#00E5FF] flex items-center justify-center">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-cyan-400 to-fuchsia-500 text-white flex items-center justify-center shadow-md">
               <Plus className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="font-bold text-sm text-white">Create New Channel</h3>
-              <p className="text-[10px] text-[#00E5FF]">Stored in MongoDB Chatter collection</p>
+              <h3 className="font-bold text-sm text-white">Create New Group</h3>
+              <p className="text-[11px] text-cyan-400">Start a shared conversation or channel</p>
             </div>
           </div>
           <button onClick={onClose} className="text-[#94A3B8] hover:text-white cursor-pointer">
@@ -54,32 +56,32 @@ export default function CreateRoomModal({ isOpen, onClose, onRoomCreated }) {
         </div>
 
         {error && (
-          <div className="p-3 rounded-2xl bg-red-500/15 border border-red-500/30 text-red-400 text-xs text-center font-medium">
+          <div className="p-3 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs text-center font-medium">
             {error}
           </div>
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-[#94A3B8] mb-1.5">Channel / Room Name *</label>
+            <label className="block text-xs font-medium text-[#CBD5E1] mb-1.5">Group / Channel Name *</label>
             <input
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Cloudflare Engineering"
-              className="w-full bg-[#0B0E14] border border-[#1E2430] rounded-2xl px-4 py-2.5 text-sm focus:outline-none focus:border-[#00E5FF] text-white"
+              placeholder="e.g. Friends Hangout"
+              className="w-full bg-[#0B0F1A] border border-indigo-500/25 rounded-2xl px-4 py-2.5 text-sm focus:outline-none focus:border-cyan-400 text-white"
               required
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-[#94A3B8] mb-1.5">Description</label>
+            <label className="block text-xs font-medium text-[#CBD5E1] mb-1.5">Description</label>
             <input
               type="text"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="e.g. Official sync channel for R2 and MongoDB"
-              className="w-full bg-[#0B0E14] border border-[#1E2430] rounded-2xl px-4 py-2.5 text-sm focus:outline-none focus:border-[#00E5FF] text-white"
+              placeholder="e.g. Group chat & calls"
+              className="w-full bg-[#0B0F1A] border border-indigo-500/25 rounded-2xl px-4 py-2.5 text-sm focus:outline-none focus:border-cyan-400 text-white"
             />
           </div>
 
@@ -89,10 +91,10 @@ export default function CreateRoomModal({ isOpen, onClose, onRoomCreated }) {
               id="isGroup"
               checked={isGroup}
               onChange={(e) => setIsGroup(e.target.checked)}
-              className="rounded accent-[#00E5FF] w-4 h-4"
+              className="rounded accent-cyan-400 w-4 h-4"
             />
             <label htmlFor="isGroup" className="text-xs text-[#94A3B8] cursor-pointer">
-              Public squad / channel (multiple members can join)
+              Public group / channel (multiple members can join)
             </label>
           </div>
 
@@ -100,16 +102,16 @@ export default function CreateRoomModal({ isOpen, onClose, onRoomCreated }) {
             <button
               type="button"
               onClick={onClose}
-              className="py-2.5 px-4 rounded-2xl bg-[#1E2430] text-xs text-[#94A3B8] hover:text-white cursor-pointer"
+              className="py-2.5 px-4 rounded-2xl bg-[#1E2538] text-xs text-[#94A3B8] hover:text-white cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={loading}
-              className="flex-1 py-2.5 rounded-2xl bg-gradient-to-r from-[#00E5FF] to-[#6366F1] text-[#0B0E14] font-bold text-xs cursor-pointer shadow-lg hover:opacity-95 transition"
+              className="flex-1 py-2.5 rounded-2xl bg-gradient-to-r from-cyan-400 via-blue-500 to-fuchsia-500 text-white font-bold text-xs cursor-pointer shadow-lg hover:opacity-95 transition"
             >
-              {loading ? 'Creating in MongoDB...' : 'Create in MongoDB'}
+              {loading ? 'Creating...' : 'Create Group'}
             </button>
           </div>
         </form>
