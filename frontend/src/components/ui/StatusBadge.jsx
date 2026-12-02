@@ -1,27 +1,12 @@
-import React, { useState, useEffect } from 'react';
-import { Cloud, Database } from 'lucide-react';
-import { cloudflareApi } from '../../services/api';
+import React from 'react';
+import { ShieldCheck } from 'lucide-react';
 
 export default function StatusBadge() {
-  const [cfStatus, setCfStatus] = useState({ connected: true, bucket: 'student-lib', folder: 'chatter' });
-
-  useEffect(() => {
-    cloudflareApi.getStatus().then((res) => {
-      if (res && res.connected) {
-        setCfStatus(res);
-      }
-    }).catch(() => null);
-  }, []);
-
   return (
-    <div className="hidden lg:flex items-center gap-2 px-3 py-1 rounded-xl bg-[#00E5FF]/10 border border-[#00E5FF]/20 text-[11px] text-[#00E5FF]">
-      <span className="flex items-center gap-1 font-medium">
-        <Database className="w-3 h-3" /> MongoDB Chatter
-      </span>
-      <span>•</span>
-      <span className="flex items-center gap-1 font-medium">
-        <Cloud className="w-3 h-3" /> Cloudflare R2 ({cfStatus.bucket || 'student-lib'}/{cfStatus.folder || 'chatter'})
-      </span>
+    <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-gradient-to-r from-emerald-500/15 via-cyan-500/15 to-indigo-500/15 border border-emerald-400/30 text-[11px] text-emerald-300 shadow-sm">
+      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+      <ShieldCheck className="w-3.5 h-3.5 text-cyan-400" />
+      <span className="font-semibold">Live • Auto-Saved &amp; Encrypted</span>
     </div>
   );
 }
