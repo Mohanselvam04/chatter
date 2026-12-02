@@ -7,7 +7,22 @@ import ChatPage from './pages/ChatPage';
 
 function AppContent() {
   const { user, loading } = useAuth();
-  const [authView, setAuthView] = useState('login'); // 'login' | 'register' | 'forgot-password'
+  const [authView, setAuthView] = useState(() => {
+    try {
+      const search = window.location.search;
+      const pathname = window.location.pathname;
+      if (
+        pathname.includes('reset-password') ||
+        search.includes('view=forgot-password') ||
+        search.includes('oobCode=') ||
+        search.includes('code=') ||
+        search.includes('token=')
+      ) {
+        return 'forgot-password';
+      }
+    } catch (_e) {}
+    return 'login';
+  });
 
   if (loading) {
     return (
