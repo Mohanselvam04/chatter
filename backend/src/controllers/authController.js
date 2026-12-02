@@ -7,21 +7,66 @@ import { SystemSetting } from '../models/SystemSetting.js';
 import {
   savePasswordResetToCloudflare,
   getPasswordResetFromCloudflare,
-  deletePasswordResetFromCloudflare
+  deletePasswordResetFromCloudflare,
+  saveRegistrationOtpToCloudflare,
+  getRegistrationOtpFromCloudflare,
+  deleteRegistrationOtpFromCloudflare
 } from '../services/cloudflareService.js';
-import { sendPasswordResetEmail } from '../config/mailer.js';
+import { sendPasswordResetEmail, sendRegistrationOtpEmail } from '../config/mailer.js';
 import { validatePassword } from '../utils/validators.js';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'chatter_super_secret_jwt_key_2026';
 const FIREBASE_API_KEY = process.env.FIREBASE_API_KEY || 'AIzaSyBfxXLZ27h-bTm_KbBJV6lD7MpIYkMWRf4';
 
-// 1. Register User in MongoDB Chatter collection (User_details)
+// Helper: Ensure user exists in Firebase Auth so Firebase password reset emails work reliably
+async function ensureFirebaseUser(email, password) {
+  if (!email) return;
+  try {
+    const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${FIREBASE_API_KEY}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: email.toLowerCase().trim(),
+        password: password || crypto.randomBytes(16).toString('hex') + 'Aa1!',
+        returnSecureToken: false
+      })
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (data.error?.message !== 'EMAIL_EXISTS') {
+        console.warn('[Firebase Auth Sync] Notice:', data.error?.message || 'Unable to sync user');
+      }
+    }
+  } catch (err) {
+    console.warn('[Firebase Auth Sync] Network warning:', err.message);
+  }
+}
+
+async function verifyFirebasePassword(email, password) {
+  if (!email || !password) return false;
+  try {
+    const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${FIREBASE_API_KEY}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: email.toLowerCase().trim(),
+        password,
+        returnSecureToken: false
+      })
+    });
+    return res.ok;
+  } catch (_err) {
+    return false;
+  }
+}
+
+// 1. Register User in MongoDB Chatter collection with Authentication OTP
 export async function register(req, res) {
   try {
     const { username, email, displayName, name, password, avatarColor, bio } = req.body;
 
-    if (!username || !password) {
-      return res.status(400).json({ error: 'Username and password are required' });
+    if (!username || !email || !password) {
+      return res.status(400).json({ error: 'Username, valid email address, and password are required' });
     }
 
     // Password validation: 6+ combined chars, 1 uppercase, 1 lowercase, 1 special character
@@ -31,38 +76,145 @@ export async function register(req, res) {
     }
 
     const cleanUsername = username.trim().toLowerCase();
-    const cleanEmail = email ? email.trim().toLowerCase() : `${cleanUsername}@chatter.local`;
+    const cleanEmail = email.trim().toLowerCase();
+    const userDisplayName = displayName?.trim() || name?.trim() || cleanUsername;
 
     const existingUser = await User.findOne({
       $or: [{ username: cleanUsername }, { email: cleanEmail }]
     });
 
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 mins
+    const passwordHash = await bcrypt.hash(password, 10);
+
+    let user;
     if (existingUser) {
-      return res.status(409).json({ error: 'Username or email already exists in MongoDB.' });
+      // If user exists and is already verified, return conflict
+      if (existingUser.isEmailVerified !== false) {
+        return res.status(409).json({ error: 'Username or email already exists in MongoDB.' });
+      }
+      // If user exists but is pending email verification, update password & new OTP
+      existingUser.passwordHash = passwordHash;
+      existingUser.displayName = userDisplayName;
+      existingUser.name = userDisplayName;
+      existingUser.avatarColor = avatarColor || existingUser.avatarColor;
+      existingUser.bio = bio || existingUser.bio;
+      existingUser.emailVerificationOtp = otp;
+      existingUser.emailVerificationExpires = expiresAt;
+      user = await existingUser.save();
+    } else {
+      user = await User.create({
+        username: cleanUsername,
+        email: cleanEmail,
+        name: userDisplayName,
+        displayName: userDisplayName,
+        passwordHash,
+        role: 'user',
+        avatarColor: avatarColor || '#00E5FF',
+        bio: bio || 'Hey there! I am using Chatter.',
+        status: 'offline',
+        isEmailVerified: false,
+        emailVerificationOtp: otp,
+        emailVerificationExpires: expiresAt
+      });
     }
 
-    const passwordHash = await bcrypt.hash(password, 10);
-    const userDisplayName = displayName?.trim() || name?.trim() || cleanUsername;
-
-    const user = await User.create({
+    // Store in Cloudflare R2
+    await saveRegistrationOtpToCloudflare(cleanEmail, {
       username: cleanUsername,
       email: cleanEmail,
-      name: userDisplayName,
-      displayName: userDisplayName,
-      passwordHash,
-      role: 'user',
-      avatarColor: avatarColor || '#00E5FF',
-      bio: bio || 'Hey there! I am using Chatter.',
-      status: 'online'
+      otp,
+      expiresAt: expiresAt.toISOString(),
+      requestedAt: new Date().toISOString()
     });
 
-    console.log(`[Chatter Auth] ✅ New user stored in MongoDB User_details: ${user.username} (${user.email})`);
+    // Send real email with 6-digit OTP
+    const emailResult = await sendRegistrationOtpEmail({
+      to: cleanEmail,
+      username: userDisplayName,
+      otp
+    });
+
+    console.log(`[Chatter Auth] ✉️ Registration OTP dispatched to: ${cleanEmail} (Code: ${otp})`);
+
+    res.status(200).json({
+      success: true,
+      requiresOtp: true,
+      email: cleanEmail,
+      username: cleanUsername,
+      message: `Authentication OTP dispatched to ${cleanEmail}. Enter code to activate account.`,
+      previewUrl: emailResult.previewUrl || null,
+      storage: 'Cloudflare R2 (student-lib/chatter)'
+    });
+  } catch (err) {
+    console.error('[Chatter Auth] Registration error:', err);
+    res.status(500).json({ error: err.message });
+  }
+}
+
+// 1b. Verify Registration OTP -> Activates User & Issues JWT
+export async function verifyRegistrationOtp(req, res) {
+  try {
+    const { username, email, identifier, otp } = req.body;
+    const query = (email || username || identifier || '').trim().toLowerCase();
+    const cleanOtp = (otp || '').trim();
+
+    if (!query || !cleanOtp) {
+      return res.status(400).json({ error: 'Email or Username and 6-digit OTP are required' });
+    }
+
+    const user = await User.findOne({
+      $or: [{ username: query }, { email: query }]
+    });
+
+    if (!user) {
+      return res.status(404).json({ error: 'User account not found' });
+    }
+
+    let isMatch = false;
+
+    // Check Cloudflare R2 OTP first
+    const cfOtpRecord = await getRegistrationOtpFromCloudflare(user.email);
+    if (cfOtpRecord && new Date(cfOtpRecord.expiresAt) > new Date()) {
+      if (cfOtpRecord.otp === cleanOtp) {
+        isMatch = true;
+      }
+    }
+
+    // Fallback check against MongoDB
+    if (!isMatch && user.emailVerificationOtp === cleanOtp) {
+      if (!user.emailVerificationExpires || new Date(user.emailVerificationExpires) > new Date()) {
+        isMatch = true;
+      }
+    }
+
+    if (!isMatch) {
+      return res.status(400).json({ error: 'Invalid or expired 6-digit verification code.' });
+    }
+
+    // Activate user
+    user.isEmailVerified = true;
+    user.emailVerificationOtp = null;
+    user.emailVerificationExpires = null;
+    user.status = 'online';
+    user.lastSeen = new Date();
+    await user.save();
+
+    // Ensure user is provisioned in Firebase Auth for password reset emails
+    ensureFirebaseUser(user.email);
+
+    // Invalidate from Cloudflare R2
+    await deleteRegistrationOtpFromCloudflare(user.email);
+
+    console.log(`[Chatter Auth] ✅ User verified and activated: ${user.username} (${user.email})`);
 
     const token = jwt.sign({ id: user._id, username: user.username, email: user.email }, JWT_SECRET, {
       expiresIn: '30d'
     });
 
-    res.status(201).json({
+    res.json({
+      success: true,
+      message: 'Account verified successfully! Welcome to Chatter.',
       token,
       user: {
         id: user._id.toString(),
@@ -77,7 +229,56 @@ export async function register(req, res) {
       }
     });
   } catch (err) {
-    console.error('[Chatter Auth] Registration error:', err);
+    console.error('[Chatter Auth] OTP verification error:', err);
+    res.status(500).json({ error: err.message });
+  }
+}
+
+// 1c. Resend Registration OTP
+export async function resendRegistrationOtp(req, res) {
+  try {
+    const { username, email, identifier } = req.body;
+    const query = (email || username || identifier || '').trim().toLowerCase();
+
+    if (!query) {
+      return res.status(400).json({ error: 'Email or Username is required to resend OTP' });
+    }
+
+    const user = await User.findOne({
+      $or: [{ username: query }, { email: query }]
+    });
+
+    if (!user) {
+      return res.status(404).json({ error: 'User account not found' });
+    }
+
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
+
+    user.emailVerificationOtp = otp;
+    user.emailVerificationExpires = expiresAt;
+    await user.save();
+
+    await saveRegistrationOtpToCloudflare(user.email, {
+      username: user.username,
+      email: user.email,
+      otp,
+      expiresAt: expiresAt.toISOString(),
+      requestedAt: new Date().toISOString()
+    });
+
+    const emailResult = await sendRegistrationOtpEmail({
+      to: user.email,
+      username: user.displayName || user.username,
+      otp
+    });
+
+    res.json({
+      success: true,
+      message: `A new 6-digit authentication code has been sent to ${user.email}.`,
+      previewUrl: emailResult.previewUrl || null
+    });
+  } catch (err) {
     res.status(500).json({ error: err.message });
   }
 }
@@ -101,7 +302,26 @@ export async function login(req, res) {
 
     const isMatch = await user.comparePassword(password);
     if (!isMatch) {
-      return res.status(401).json({ error: 'Invalid username or password' });
+      // Fallback: if user reset password via Firebase hosted email link, verify with Firebase and sync hash
+      const firebaseMatched = await verifyFirebasePassword(user.email, password);
+      if (firebaseMatched) {
+        user.passwordHash = await bcrypt.hash(password, 10);
+      } else {
+        return res.status(401).json({ error: 'Invalid username or password' });
+      }
+    } else if (user.email) {
+      // Ensure existing MongoDB user is also provisioned in Firebase Auth
+      ensureFirebaseUser(user.email, password);
+    }
+
+    // Require email verification if pending OTP
+    if (user.isEmailVerified === false && user.emailVerificationOtp) {
+      return res.status(403).json({
+        error: 'Please verify your email address before logging in.',
+        requiresOtp: true,
+        email: user.email,
+        username: user.username
+      });
     }
 
     user.status = 'online';
@@ -175,7 +395,7 @@ export async function forgotPassword(req, res) {
     const identifier = (username || email || '').trim().toLowerCase();
 
     if (!identifier) {
-      return res.status(400).json({ error: 'Please enter your username or registered email' });
+      return res.status(400).json({ error: 'Please enter your registered email address or username.' });
     }
 
     const user = await User.findOne({
@@ -183,7 +403,7 @@ export async function forgotPassword(req, res) {
     });
 
     if (!user) {
-      return res.status(404).json({ error: 'No account found with that username or email' });
+      return res.status(404).json({ error: 'This email account or username does not exist in our database. Please check and try again.' });
     }
 
     // Generate 6-digit OTP code & token
@@ -210,14 +430,44 @@ export async function forgotPassword(req, res) {
     user.resetPasswordExpires = expiresAt;
     await user.save();
 
-    // 3. Send REAL email to user's registered email address
+    // 3. Provision in Firebase Auth if needed & send Firebase + Nodemailer recovery email
+    await ensureFirebaseUser(user.email);
+
+    const clientUrl = process.env.CLIENT_URL || process.env.CLIENT_ORIGIN || 'http://localhost:5173';
+    const resetLink = `${clientUrl}/?view=forgot-password&code=${otp}&token=${token}&username=${encodeURIComponent(user.username)}&email=${encodeURIComponent(user.email)}`;
+
+    // Dispatch real email via Firebase Auth Identity Toolkit (arrives in real Gmail/email inbox)
+    let firebaseEmailSent = false;
+    try {
+      const fbRes = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=${FIREBASE_API_KEY}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          requestType: 'PASSWORD_RESET',
+          email: user.email,
+          continueUrl: `${clientUrl}/reset-password`,
+          canHandleCodeInApp: true
+        })
+      });
+      if (fbRes.ok) {
+        firebaseEmailSent = true;
+        console.log(`[Chatter Auth] 🔥 Firebase password reset email dispatched to: ${user.email}`);
+      } else {
+        const fbErr = await fbRes.json().catch(() => ({}));
+        console.warn('[Chatter Auth] Firebase sendOobCode notice:', fbErr.error?.message);
+      }
+    } catch (fbNetErr) {
+      console.warn('[Chatter Auth] Firebase sendOobCode error:', fbNetErr.message);
+    }
+
     const emailResult = await sendPasswordResetEmail({
       to: user.email,
       username: user.displayName || user.username,
-      resetCode: otp
+      resetCode: otp,
+      resetLink
     });
 
-    if (!emailResult.success) {
+    if (!emailResult.success && !firebaseEmailSent) {
       await deletePasswordResetFromCloudflare(user.username);
       user.resetPasswordToken = null;
       user.resetPasswordExpires = null;
@@ -227,12 +477,14 @@ export async function forgotPassword(req, res) {
 
     res.json({
       success: true,
-      message: `Password reset email dispatched to ${user.email}. Please check your inbox.`,
+      firebaseEmailSent,
+      message: firebaseEmailSent
+        ? `Password reset email sent to ${user.email}. Please check your Inbox and Spam/Junk folder.`
+        : `Password reset email dispatched to ${user.email}. Please check your inbox.`,
       email: user.email,
       username: user.username,
       resetCode: otp,
-      emailPreviewUrl: emailResult.previewUrl || null,
-      storage: 'Cloudflare R2 (student-lib/chatter)'
+      emailPreviewUrl: emailResult.previewUrl || null
     });
   } catch (err) {
     console.error('[Chatter Auth] Forgot password error:', err);
@@ -243,10 +495,11 @@ export async function forgotPassword(req, res) {
 // 4. Reset Password with Code -> Verified via Cloudflare R2 & Updates MongoDB
 export async function resetPassword(req, res) {
   try {
-    const { username, code, newPassword } = req.body;
+    const { username, email, identifier, code, newPassword } = req.body;
+    const query = (username || email || identifier || '').trim().toLowerCase();
 
-    if (!username || !code || !newPassword) {
-      return res.status(400).json({ error: 'Username, 6-digit code, and new password are required' });
+    if (!query || !code || !newPassword) {
+      return res.status(400).json({ error: 'Username or email, 6-digit code, and new password are required' });
     }
 
     const passwordError = validatePassword(newPassword);
@@ -254,8 +507,9 @@ export async function resetPassword(req, res) {
       return res.status(400).json({ error: passwordError });
     }
 
-    const cleanUsername = username.trim().toLowerCase();
-    const user = await User.findOne({ username: cleanUsername });
+    const user = await User.findOne({
+      $or: [{ username: query }, { email: query }]
+    });
 
     if (!user) {
       return res.status(404).json({ error: 'User account not found' });
@@ -263,11 +517,18 @@ export async function resetPassword(req, res) {
 
     // 1. Verify against Cloudflare R2
     let verified = false;
-    const cfReset = await getPasswordResetFromCloudflare(cleanUsername);
+    const cfReset = await getPasswordResetFromCloudflare(user.username);
 
     if (cfReset) {
       const isExpired = new Date(cfReset.expiresAt) < new Date();
       if (!isExpired && (cfReset.otp === code.trim() || cfReset.token === code.trim())) {
+        verified = true;
+      }
+    }
+
+    // 2. Fallback check against MongoDB reset token
+    if (!verified && user.resetPasswordToken === code.trim()) {
+      if (!user.resetPasswordExpires || new Date(user.resetPasswordExpires) > new Date()) {
         verified = true;
       }
     }
@@ -285,9 +546,9 @@ export async function resetPassword(req, res) {
     await user.save();
 
     // 4. Invalidate/Delete from Cloudflare R2
-    await deletePasswordResetFromCloudflare(cleanUsername);
+    await deletePasswordResetFromCloudflare(user.username);
 
-    console.log(`[Chatter Auth] 🔑 Password updated in MongoDB for user: ${cleanUsername}`);
+    console.log(`[Chatter Auth] 🔑 Password updated in MongoDB for user: ${user.username}`);
 
     res.json({
       success: true,
@@ -401,7 +662,7 @@ export async function firebaseRegister(req, res) {
 // 10. Verify Reset Code (Firebase & Cloudflare verification)
 export async function verifyResetCode(req, res) {
   try {
-    const { oobCode, username } = req.body;
+    const { oobCode, code, token, username, email } = req.body;
     if (oobCode) {
       const url = `https://identitytoolkit.googleapis.com/v1/accounts:resetPassword?key=${FIREBASE_API_KEY}`;
       const response = await fetch(url, {
@@ -411,33 +672,52 @@ export async function verifyResetCode(req, res) {
       });
       if (response.ok) {
         const data = await response.json();
-        return res.status(200).json({ email: data.email, requestType: data.requestType });
+        return res.status(200).json({ email: data.email, requestType: data.requestType, verified: true });
       }
     }
 
-    if (username) {
-      const cfReset = await getPasswordResetFromCloudflare(username);
-      if (cfReset && new Date(cfReset.expiresAt) > new Date()) {
-        return res.status(200).json({ email: cfReset.email, verified: true });
+    const providedCode = (code || token || '').trim();
+    const query = (username || email || '').trim().toLowerCase();
+    if (providedCode && query) {
+      const user = await User.findOne({ $or: [{ username: query }, { email: query }] });
+      if (user) {
+        const cfReset = await getPasswordResetFromCloudflare(user.username);
+        const cfValid =
+          cfReset &&
+          new Date(cfReset.expiresAt) > new Date() &&
+          (cfReset.otp === providedCode || cfReset.token === providedCode);
+        const dbValid =
+          user.resetPasswordToken === providedCode &&
+          (!user.resetPasswordExpires || new Date(user.resetPasswordExpires) > new Date());
+
+        if (cfValid || dbValid) {
+          return res.status(200).json({ email: user.email, username: user.username, verified: true });
+        }
       }
     }
 
-    return res.status(400).json({ message: 'Invalid or expired reset code' });
-  } catch (err) {
-    return res.status(500).json({ message: 'Internal server error' });
+    return res.status(400).json({ message: 'Invalid or expired reset code', error: 'Invalid or expired reset code' });
+  } catch (_err) {
+    return res.status(500).json({ message: 'Internal server error', error: 'Internal server error' });
   }
 }
 
-// 11. Confirm Reset Password (Firebase / Direct)
+// 11. Confirm Reset Password (Firebase or Cloudflare R2)
 export async function confirmResetPassword(req, res) {
   try {
-    const { oobCode, newPassword, username } = req.body;
-    const passwordError = validatePassword(newPassword);
-    if (passwordError) {
-      return res.status(400).json({ message: passwordError });
+    const { oobCode, code, token, newPassword, username, email } = req.body;
+    if (!newPassword) {
+      return res.status(400).json({ message: 'New password is required', error: 'New password is required' });
     }
 
-    let email = null;
+    const passwordError = validatePassword(newPassword);
+    if (passwordError) {
+      return res.status(400).json({ message: passwordError, error: passwordError });
+    }
+
+    let resolvedEmail = null;
+    let verified = false;
+
     if (oobCode) {
       const url = `https://identitytoolkit.googleapis.com/v1/accounts:resetPassword?key=${FIREBASE_API_KEY}`;
       const response = await fetch(url, {
@@ -447,22 +727,60 @@ export async function confirmResetPassword(req, res) {
       });
       if (response.ok) {
         const data = await response.json();
-        email = data.email;
+        resolvedEmail = data.email;
+        verified = true;
+      } else {
+        const errData = await response.json().catch(() => ({}));
+        return res.status(400).json({
+          message: errData.error?.message || 'Invalid or expired reset code',
+          error: errData.error?.message || 'Invalid or expired reset code'
+        });
       }
     }
 
-    const query = email ? { email: email.toLowerCase().trim() } : { username: username?.toLowerCase().trim() };
-    const user = await User.findOne(query);
-    if (user) {
-      user.passwordHash = await bcrypt.hash(newPassword, 10);
-      user.password = newPassword;
-      await user.save();
-      return res.status(200).json({ success: true, message: 'Password updated successfully' });
+    const providedCode = (code || token || '').trim();
+    const query = (resolvedEmail || email || username || '').toLowerCase().trim();
+    if (!query) {
+      return res.status(400).json({ message: 'Account identifier is required', error: 'Account identifier is required' });
     }
 
-    return res.status(400).json({ message: 'Unable to update password for account' });
-  } catch (err) {
-    return res.status(500).json({ message: 'Internal server error' });
+    const user = await User.findOne({ $or: [{ email: query }, { username: query }] });
+    if (!user) {
+      return res.status(404).json({ message: 'User account not found', error: 'User account not found' });
+    }
+
+    if (!verified) {
+      if (!providedCode) {
+        return res.status(400).json({ message: 'Reset code is required', error: 'Reset code is required' });
+      }
+      const cfReset = await getPasswordResetFromCloudflare(user.username);
+      const cfValid =
+        cfReset &&
+        new Date(cfReset.expiresAt) > new Date() &&
+        (cfReset.otp === providedCode || cfReset.token === providedCode);
+      const dbValid =
+        user.resetPasswordToken === providedCode &&
+        (!user.resetPasswordExpires || new Date(user.resetPasswordExpires) > new Date());
+
+      if (!cfValid && !dbValid) {
+        return res.status(400).json({
+          message: 'Invalid or expired verification code',
+          error: 'Invalid or expired verification code'
+        });
+      }
+    }
+
+    user.passwordHash = await bcrypt.hash(newPassword, 10);
+    user.password = newPassword;
+    user.resetPasswordToken = null;
+    user.resetPasswordExpires = null;
+    await user.save();
+
+    await deletePasswordResetFromCloudflare(user.username);
+
+    return res.status(200).json({ success: true, message: 'Password updated successfully' });
+  } catch (_err) {
+    return res.status(500).json({ message: 'Internal server error', error: 'Internal server error' });
   }
 }
 
